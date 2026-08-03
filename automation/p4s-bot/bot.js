@@ -68,16 +68,12 @@ async function isChallengeActive(page) {
     const lower = content.toLowerCase();
     const challengePhrases = [
       'checking your browser',
-      'please wait',
-      'just a moment',
       'enable javascript and cookies',
       'cf-browser-verification',
-      'cloudflare',
-      'ray id',
+      'cloudflare ray id',
       'ddos protection',
       'verifying you are human',
       'verify you are human',
-      'browser check',
     ];
     return challengePhrases.some(phrase => lower.includes(phrase));
   } catch {
@@ -121,6 +117,8 @@ async function navigateWithRetry(page, url, { waitUntil = 'domcontentloaded', ti
           await page.waitForSelector(selector, { state: 'visible', timeout: Math.min(timeout, 15000) });
         }
         console.log(`[nav] Ready selectors visible: ${readySelectors.join(', ')}`);
+        // All intended selectors are visible → the real page has loaded; skip challenge handling
+        return response;
       }
 
       // Poll until any anti-bot interstitial clears
