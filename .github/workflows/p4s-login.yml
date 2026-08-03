@@ -13,6 +13,9 @@ jobs:
       P4S_EMAIL: ${{ secrets.P4S_EMAIL }}
       P4S_PASSWORD: ${{ secrets.P4S_PASSWORD }}
       P4S_BASE_URL: ${{ secrets.P4S_BASE_URL }}
+      P4S_NAV_TIMEOUT_MS: '120000'
+      P4S_CHALLENGE_MAX_WAIT_MS: '60000'
+      P4S_NAV_RETRIES: '2'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,5 +44,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: p4s-artifacts-clockin
-          path: automation/p4s-bot/*.png
+          path: automation/p4s-bot/artifacts/
           if-no-files-found: ignore

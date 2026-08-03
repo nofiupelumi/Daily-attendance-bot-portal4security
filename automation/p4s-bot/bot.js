@@ -2,6 +2,8 @@
 import { Command } from 'commander';
 import { chromium } from 'playwright';
 import dotenv from 'dotenv';
+import { promises as fs } from 'fs';
+import path from 'path';
 
 dotenv.config();
 
@@ -20,6 +22,12 @@ const LON = parseFloat(process.env.P4S_LON || '3.3792');
 const DESKTOP_UA = process.env.P4S_UA ||
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
+// Configurable timeouts / retry config (all overridable via env vars)
+const NAV_TIMEOUT = parseInt(process.env.P4S_NAV_TIMEOUT_MS || '120000', 10);
+const CHALLENGE_MAX_WAIT = parseInt(process.env.P4S_CHALLENGE_MAX_WAIT_MS || '60000', 10);
+const NAV_RETRIES = parseInt(process.env.P4S_NAV_RETRIES || '2', 10);
+const ARTIFACTS_DIR = process.env.P4S_ARTIFACTS_DIR || 'artifacts';
+
 // Helpers
 function lagosTimeHM() {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -31,6 +39,103 @@ function lagosTimeHM() {
   const hh = parts.find(p => p.type === 'hour')?.value || '00';
   const mm = parts.find(p => p.type === 'minute')?.value || '00';
   return `${hh}:${mm}`;
+}
+
+async function ensureArtifactsDir() {
+  await fs.mkdir(ARTIFACTS_DIR, { recursive: true });
+}
+
+/** Save a screenshot and the full page HTML to the artifacts directory. */
+async function saveArtifacts(page, tag) {
+  try {
+    await ensureArtifactsDir();
+    const ts = Date.now();
+    const screenshotPath = path.join(ARTIFACTS_DIR, `${tag}_${ts}.png`);
+    const htmlPath = path.join(ARTIFACTS_DIR, `${tag}_${ts}.html`);
+    await page.screenshot({ path: screenshotPath, fullPage: true }).catch(() => {});
+    const html = await page.content().catch(() => '');
+    if (html) await fs.writeFile(htmlPath, html).catch(() => {});
+    console.log(`[artifacts] Saved: ${screenshotPath}, ${htmlPath}`);
+  } catch (e) {
+    console.warn(`[artifacts] Could not save artifacts: ${e.message}`);
+  }
+}
+
+/** Return true when the current page looks like an anti-bot / Cloudflare interstitial. */
+async function isChallengeActive(page) {
+  try {
+    const content = await page.content();
+    const lower = content.toLowerCase();
+    const challengePhrases = [
+      'checking your browser',
+      'please wait',
+      'just a moment',
+      'enable javascript and cookies',
+      'cf-browser-verification',
+      'cloudflare',
+      'ray id',
+      'ddos protection',
+      'verifying you are human',
+      'verify you are human',
+      'browser check',
+    ];
+    return challengePhrases.some(phrase => lower.includes(phrase));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Navigate to a URL with retry logic and anti-bot challenge detection.
+ * Retries up to NAV_RETRIES times with linear back-off, then polls for the
+ * challenge to clear before handing control back to the caller.
+ */
+async function navigateWithRetry(page, url, { waitUntil = 'networkidle', timeout = NAV_TIMEOUT } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= NAV_RETRIES + 1; attempt++) {
+    try {
+      const t0 = Date.now();
+      console.log(`[nav] Attempt ${attempt}/${NAV_RETRIES + 1}: navigating to ${url}`);
+      const response = await page.goto(url, { waitUntil, timeout });
+      const elapsed = Date.now() - t0;
+      const status = response ? response.status() : 'n/a';
+      console.log(`[nav] Reached ${page.url()} | status=${status} | elapsed=${elapsed}ms`);
+
+      // Poll until any anti-bot interstitial clears
+      if (await isChallengeActive(page)) {
+        console.log('[nav] Anti-bot challenge detected. Waiting for auto-redirect...');
+        const challengeStart = Date.now();
+        let cleared = false;
+        while (Date.now() - challengeStart < CHALLENGE_MAX_WAIT) {
+          await page.waitForTimeout(3000);
+          if (!(await isChallengeActive(page))) {
+            cleared = true;
+            break;
+          }
+          console.log(`[nav] Still on challenge page... (${Math.round((Date.now() - challengeStart) / 1000)}s elapsed)`);
+        }
+        if (!cleared) {
+          await saveArtifacts(page, 'challenge');
+          throw new Error(
+            `Anti-bot challenge page did not clear after ${CHALLENGE_MAX_WAIT}ms on ${url}. ` +
+            `The site WAF/CDN may need to allow-list GitHub Actions runner IPs. ` +
+            `Artifacts saved to ${ARTIFACTS_DIR}/.`
+          );
+        }
+        console.log(`[nav] Challenge cleared. Final URL: ${page.url()}`);
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      console.warn(`[nav] Attempt ${attempt} failed: ${err.message}`);
+      if (attempt <= NAV_RETRIES) {
+        const backoff = attempt * 5000;
+        console.log(`[nav] Retrying in ${backoff}ms...`);
+        await page.waitForTimeout(backoff);
+      }
+    }
+  }
+  throw lastError;
 }
 
 // Daily log defaults and inputs
@@ -59,7 +164,7 @@ function assertEnv() {
 }
 
 async function login(page) {
-  await page.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded' });
+  await navigateWithRetry(page, `${BASE_URL}/login`);
   await page.fill('#email', EMAIL);
   await page.fill('#password', PASSWORD);
   await Promise.all([
@@ -83,7 +188,7 @@ async function login(page) {
 
 async function logout(page) {
   // App defines GET or POST /logout via AuthController::__invoke
-  await page.goto(`${BASE_URL}/logout`, { waitUntil: 'networkidle' });
+  await navigateWithRetry(page, `${BASE_URL}/logout`);
 }
 
 async function submitAttendanceForm(page) {
@@ -131,7 +236,7 @@ async function submitAttendanceForm(page) {
 }
 
 async function clockIn(page) {
-  await page.goto(`${BASE_URL}/clock-in`, { waitUntil: 'domcontentloaded' });
+  await navigateWithRetry(page, `${BASE_URL}/clock-in`, { waitUntil: 'domcontentloaded' });
   // If already marked, there will be no form
   const hasForm = await page.$('form#locationForm');
   if (!hasForm) {
@@ -148,7 +253,7 @@ async function clockIn(page) {
 }
 
 async function clockOut(page) {
-  await page.goto(`${BASE_URL}/clock-out`, { waitUntil: 'domcontentloaded' });
+  await navigateWithRetry(page, `${BASE_URL}/clock-out`, { waitUntil: 'domcontentloaded' });
   // If message says "You have not clocked in today", just exit gracefully
   const noEntry = await page.getByText('You have not clocked in today', { exact: false }).first().isVisible().catch(() => false);
   if (noEntry) return;
@@ -167,7 +272,7 @@ async function clockOut(page) {
 }
 
 async function addDailyLog(page) {
-  await page.goto(`${BASE_URL}/daily-activity-log`, { waitUntil: 'domcontentloaded' });
+  await navigateWithRetry(page, `${BASE_URL}/daily-activity-log`, { waitUntil: 'domcontentloaded' });
 
   // In case TinyMCE is used, we still can set the underlying textarea value.
   await page.fill('input#time', DAILY_LOG_TIME);
@@ -226,6 +331,9 @@ async function addDailyLog(page) {
   // Allow geolocation for our origin
   await context.grantPermissions(['geolocation'], { origin: BASE_URL });
   const page = await context.newPage();
+  // Set global timeouts to match configurable NAV_TIMEOUT
+  page.setDefaultNavigationTimeout(NAV_TIMEOUT);
+  page.setDefaultTimeout(NAV_TIMEOUT);
   // Auto-accept confirm/alert prompts (used by clock-in/out pages)
   page.on('dialog', async (dialog) => {
     try { await dialog.accept(); } catch {}
@@ -263,7 +371,7 @@ async function addDailyLog(page) {
     process.exit(0);
   } catch (err) {
     console.error(`[ERROR] ${err.message}`);
-    await page.screenshot({ path: `automation_error_${Date.now()}.png`, fullPage: true }).catch(() => {});
+    await saveArtifacts(page, `error_${opts.action}`);
     await browser.close();
     process.exit(1);
   }
