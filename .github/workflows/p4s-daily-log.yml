@@ -31,6 +31,9 @@ jobs:
       DAILY_LOG_COMMENT: ${{ inputs.daily_log_comment }}
       DAILY_LOG_REPORT: ${{ inputs.daily_log_report }}
       OFFICER_NAME: ${{ inputs.officer_name }}
+      P4S_NAV_TIMEOUT_MS: '120000'
+      P4S_CHALLENGE_MAX_WAIT_MS: '60000'
+      P4S_NAV_RETRIES: '2'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,3 +52,11 @@ jobs:
       - name: Run daily log bot
         working-directory: automation/p4s-bot
         run: node bot.js --action daily-log
+
+      - name: Upload debug artifacts (if any)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p4s-artifacts-dailylog
+          path: automation/p4s-bot/artifacts/
+          if-no-files-found: ignore
