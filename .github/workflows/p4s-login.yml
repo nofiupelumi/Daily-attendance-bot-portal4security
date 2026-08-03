@@ -23,7 +23,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install bot deps
         working-directory: automation/p4s-bot
@@ -35,6 +35,16 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y tzdata >/dev/null 2>&1
           TZ=Africa/Lagos date '+%Y-%m-%d %H:%M:%S %Z'
+
+      - name: Preflight connectivity check (portal4security login)
+        run: |
+          set -euo pipefail
+          URL="https://portal4security.com/login"
+          echo "Checking reachability: $URL"
+          if ! curl -I --max-time 30 --retry 4 --retry-delay 5 --retry-all-errors "$URL"; then
+            echo "::error::Preflight connectivity check failed: unable to reach $URL after retries."
+            exit 1
+          fi
 
       - name: Run clock-in bot
         working-directory: automation/p4s-bot

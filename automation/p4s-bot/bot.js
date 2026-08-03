@@ -85,21 +85,43 @@ async function isChallengeActive(page) {
   }
 }
 
+function isRetriableNavigationError(err) {
+  const msg = String(err?.message || '');
+  const retriableSignals = [
+    'Timeout',
+    'ERR_TIMED_OUT',
+    'ERR_CONNECTION_RESET',
+    'ERR_CONNECTION_CLOSED',
+    'ERR_CONNECTION_ABORTED',
+    'ERR_NETWORK_CHANGED',
+    'ERR_NAME_NOT_RESOLVED',
+    'ERR_INTERNET_DISCONNECTED',
+  ];
+  return retriableSignals.some((signal) => msg.includes(signal));
+}
+
 /**
  * Navigate to a URL with retry logic and anti-bot challenge detection.
- * Retries up to NAV_RETRIES times with linear back-off, then polls for the
+ * Retries up to NAV_RETRIES times with exponential back-off, then polls for the
  * challenge to clear before handing control back to the caller.
  */
-async function navigateWithRetry(page, url, { waitUntil = 'networkidle', timeout = NAV_TIMEOUT } = {}) {
+async function navigateWithRetry(page, url, { waitUntil = 'domcontentloaded', timeout = NAV_TIMEOUT, readySelectors = [] } = {}) {
   let lastError;
   for (let attempt = 1; attempt <= NAV_RETRIES + 1; attempt++) {
     try {
       const t0 = Date.now();
-      console.log(`[nav] Attempt ${attempt}/${NAV_RETRIES + 1}: navigating to ${url}`);
+      console.log(`[nav] Attempt ${attempt}/${NAV_RETRIES + 1}: navigating to ${url} (waitUntil=${waitUntil}, timeout=${timeout}ms)`);
       const response = await page.goto(url, { waitUntil, timeout });
       const elapsed = Date.now() - t0;
       const status = response ? response.status() : 'n/a';
       console.log(`[nav] Reached ${page.url()} | status=${status} | elapsed=${elapsed}ms`);
+
+      if (readySelectors.length) {
+        for (const selector of readySelectors) {
+          await page.waitForSelector(selector, { state: 'visible', timeout: Math.min(timeout, 15000) });
+        }
+        console.log(`[nav] Ready selectors visible: ${readySelectors.join(', ')}`);
+      }
 
       // Poll until any anti-bot interstitial clears
       if (await isChallengeActive(page)) {
@@ -127,9 +149,14 @@ async function navigateWithRetry(page, url, { waitUntil = 'networkidle', timeout
       return response;
     } catch (err) {
       lastError = err;
-      console.warn(`[nav] Attempt ${attempt} failed: ${err.message}`);
+      const retriable = isRetriableNavigationError(err);
+      console.warn(`[nav] Attempt ${attempt} failed (${retriable ? 'retriable' : 'non-retriable'}): ${err.message}`);
+      await saveArtifacts(page, `nav_attempt_${attempt}`);
+      if (!retriable) {
+        throw err;
+      }
       if (attempt <= NAV_RETRIES) {
-        const backoff = attempt * 5000;
+        const backoff = 5000 * (2 ** (attempt - 1));
         console.log(`[nav] Retrying in ${backoff}ms...`);
         await page.waitForTimeout(backoff);
       }
@@ -164,7 +191,10 @@ function assertEnv() {
 }
 
 async function login(page) {
-  await navigateWithRetry(page, `${BASE_URL}/login`);
+  await navigateWithRetry(page, `${BASE_URL}/login`, {
+    waitUntil: 'domcontentloaded',
+    readySelectors: ['#email', '#password', 'button[type="submit"]'],
+  });
   await page.fill('#email', EMAIL);
   await page.fill('#password', PASSWORD);
   await Promise.all([
