@@ -19,6 +19,9 @@ on:
         description: 'Officer Name (optional)'
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   dailyLog:
     runs-on: ubuntu-24.04
