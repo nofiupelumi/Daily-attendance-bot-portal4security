@@ -21,7 +21,7 @@ on:
 
 jobs:
   dailyLog:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       P4S_EMAIL: ${{ secrets.P4S_EMAIL }}
       P4S_PASSWORD: ${{ secrets.P4S_PASSWORD }}
